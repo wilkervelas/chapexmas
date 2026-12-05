@@ -50,7 +50,7 @@ dialog{padding:0;border:0;background:var(--paper);color:var(--ink);width:min(100
   <div class="grid" id="people"></div>
  </section>
 </main>
-<footer><span id="sync-status" role="status">Lista guardada en este navegador.</span><button class="share" id="share" type="button"><svg class="icon" aria-hidden="true"><use href="#send"/></svg>Compartir</button></footer>
+<footer><span id="sync-status" role="status">Únete para ver la lista familiar.</span><button class="share" id="share" type="button"><svg class="icon" aria-hidden="true"><use href="#send"/></svg>Compartir</button></footer>
 <dialog id="person-dialog" aria-labelledby="person-name">
  <div class="sheet-top"><div class="portrait" id="person-portrait"></div><div><h2 id="person-name"></h2><p id="person-count"></p></div><button type="button" class="close" aria-label="Cerrar lista">×</button></div>
  <div class="sheet">
@@ -112,8 +112,8 @@ function clearInvite() {
  try { history.replaceState(history.state, '', location.pathname + location.search); } catch {}
 }
 let syncRunning = false;
-let syncRequested = false;
-let gifts = readStorage();
+let legacyGifts = readStorage();
+let gifts = [];
 function urlFor(value) {
  try {
   const input = value.trim();
@@ -148,75 +148,73 @@ function readStorage() {
  try { return validGifts(JSON.parse(localStorage.getItem(storageKey) || '[]')); }
  catch { return []; }
 }
-function save(next, synchronize = true) {
- gifts = next;
- if (synchronize) queueMicrotask(syncFamily);
+async function familyRequest(action, records) {
+ const controller = new AbortController();
+ const timer = setTimeout(() => controller.abort(), 12000);
  try {
-  localStorage.setItem(storageKey, JSON.stringify(gifts));
-  if (history.state?.[storageKey]) {
-   const state = {...history.state};
-   delete state[storageKey];
-   history.replaceState(state, '');
-  }
-  return 'browser';
- } catch {
-  try {
-   history.replaceState({...history.state, [storageKey]:gifts}, '');
-   return 'tab';
-  } catch {
-   toast('En esta vista, los cambios duran hasta que cierres o recargues la página.');
-   return 'memory';
-  }
+  const response = await fetch(syncEndpoint, {
+   method:'POST', headers:{'Content-Type':'text/plain;charset=UTF-8'},
+   body:JSON.stringify({action,key:familyKey,gifts:records}), signal:controller.signal
+  });
+  if (!response.ok) throw new Error('No se pudo conectar con la lista familiar');
+  return await response.json();
+ } finally { clearTimeout(timer); }
+}
+async function writeFamily(records) {
+ for (let offset = 0; offset < records.length; offset += 30) {
+  const result = await familyRequest('write', records.slice(offset, offset + 30));
+  if (result.saved !== true) throw new Error('La base de datos no confirmó el cambio');
+ }
+}
+function mergeGifts(records) {
+ const merged = new Map(gifts.map(gift => [gift.id,gift]));
+ for (const gift of records) {
+  const previous = merged.get(gift.id);
+  if (!previous || previous.updated <= gift.updated) merged.set(gift.id,gift);
+ }
+ const next = [...merged.values()];
+ if (JSON.stringify(next) !== JSON.stringify(gifts)) {
+  gifts = next;
+  renderPeople();
+  if (personDialog.open) renderGifts();
  }
 }
 async function syncFamily() {
- if (!familyKey) return;
- if (syncRunning) {
-  syncRequested = true;
-  return;
- }
+ if (!familyKey || syncRunning) return;
  syncRunning = true;
  const status = $('#sync-status');
- status.textContent = 'Actualizando lista familiar…';
- const request = async (action, gifts) => {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 12000);
-  try {
-   return await fetch(syncEndpoint, {
-    method:'POST', headers:{'Content-Type':'text/plain;charset=UTF-8'},
-    body:JSON.stringify({action,key:familyKey,gifts}), signal:controller.signal
-   });
-  } finally { clearTimeout(timer); }
- };
  try {
-  const result = await request('read');
-  if (!result.ok) throw new Error('No se pudo consultar la lista');
-  const remote = new Map(validGifts(await result.json()).map(gift => [gift.id,gift]));
-  const changes = gifts.filter(gift => !remote.has(gift.id) || gift.updated > remote.get(gift.id).updated);
-  for (let offset = 0; offset < changes.length; offset += 30) {
-   const response = await request('write', changes.slice(offset, offset + 30));
-   if (!response.ok) throw new Error('No se pudo compartir la lista');
+  if (legacyGifts.length) {
+   await writeFamily(legacyGifts);
+   legacyGifts = [];
+   try {
+    localStorage.removeItem(storageKey);
+    if (history.state?.[storageKey]) {
+     const state = {...history.state};
+     delete state[storageKey];
+     history.replaceState(state, '');
+    }
+   } catch {}
   }
-  const merged = new Map(gifts.map(gift => [gift.id,gift]));
-  for (const gift of remote.values()) {
-   const previous = merged.get(gift.id);
-   if (!previous || gift.updated >= previous.updated) merged.set(gift.id,gift);
-  }
-  const next = [...merged.values()];
-  if (JSON.stringify(next) !== JSON.stringify(gifts)) {
-   save(next, false);
-   renderPeople();
-   if (personDialog.open) renderGifts();
-  }
+  mergeGifts(validGifts(await familyRequest('read')));
   status.textContent = 'Lista familiar sincronizada.';
  } catch {
   status.textContent = 'Sin conexión con la lista familiar. Reintentando…';
- } finally {
-  syncRunning = false;
-  if (syncRequested) {
-   syncRequested = false;
-   queueMicrotask(syncFamily);
-  }
+ } finally { syncRunning = false; }
+}
+async function saveFamily(records) {
+ if (!familyKey) {
+  describeForm('Únete a la lista familiar para guardar regalos.');
+  return false;
+ }
+ try {
+  await writeFamily(records);
+  mergeGifts(records);
+  $('#sync-status').textContent = 'Lista familiar sincronizada.';
+  return true;
+ } catch {
+  describeForm('No se guardó el cambio. Revisa tu conexión y vuelve a intentarlo.');
+  return false;
  }
 }
 function toast(message) {
@@ -280,21 +278,21 @@ function renderGifts() {
   remove.className = 'remove';
   remove.setAttribute('aria-label', 'Eliminar ' + link.textContent);
   remove.textContent = 'Eliminar';
-  remove.onclick = () => {
+  remove.onclick = async () => {
    if (!confirm('¿Eliminar este regalo?')) return;
-   updateGift(gift.id, {deleted:true});
-   renderGifts();
-   giftName.focus();
+   remove.disabled = true;
+   if (await updateGift(gift.id, {deleted:true})) giftName.focus();
+   else remove.disabled = false;
   };
   const label = document.createElement('label');
   const check = document.createElement('input');
   check.type = 'checkbox';
   check.checked = gift.done;
   check.setAttribute('aria-label', link.textContent + ' comprado');
-  check.onchange = () => {
-   updateGift(gift.id, {done:check.checked});
-   item.classList.toggle('done', check.checked);
-   $('#person-count').textContent = thanks(list.length) + ' · ' + activeGifts().filter(entry => entry.person === currentPerson.id && entry.done).length + ' con compra marcada';
+  check.onchange = async () => {
+   check.disabled = true;
+   if (!await updateGift(gift.id, {done:check.checked})) check.checked = gift.done;
+   check.disabled = false;
   };
   label.append(check, 'Comprado');
   item.append(link, remove, label);
@@ -302,8 +300,8 @@ function renderGifts() {
  }));
 }
 function updateGift(id, changes) {
- save(gifts.map(gift => gift.id === id ? {...gift, ...changes, updated:Math.max(Date.now(),gift.updated+1)} : gift));
- renderPeople();
+ const gift = gifts.find(entry => entry.id === id);
+ return saveFamily([{...gift, ...changes, updated:Math.max(Date.now(),gift.updated + 1)}]);
 }
 const giftForm = $('#gift-form');
 const giftUrl = $('#gift-url');
@@ -331,7 +329,9 @@ $('#paste-link').addEventListener('click', async () => {
   describeForm('Mantén pulsado el campo del enlace y toca Pegar.');
  }
 });
-function addGift() {
+async function addGift() {
+ const button = $('#save-gift');
+ if (button.disabled) return;
  const enteredUrl = giftUrl.value.trim();
  const url = urlFor(enteredUrl);
  const name = giftName.value.trim();
@@ -347,17 +347,13 @@ function addGift() {
   return;
  }
  const id = globalThis.crypto?.randomUUID?.() ?? Date.now().toString(36)+'-'+Math.random().toString(36).slice(2);
- const saved = save([...gifts,{id,person:currentPerson.id,url,name,done:false,updated:Date.now(),deleted:false}]);
+ button.disabled = true;
+ const saved = await saveFamily([{id,person:currentPerson.id,url,name,done:false,updated:Date.now(),deleted:false}]);
+ button.disabled = false;
+ if (!saved) return;
  giftForm.reset();
  giftUrl.removeAttribute('aria-invalid');
- renderGifts();
- renderPeople();
- const message = {
-  browser:familyKey ? 'Regalo guardado. Enviando a la lista familiar…' : 'Guardado solo en este navegador. Únete a la lista familiar para compartirlo.',
-  tab:'Regalo guardado en esta pestaña.',
-  memory:'Regalo agregado. Esta vista perderá los cambios si la cierras o recargas.'
- };
- describeForm(message[saved], true);
+ describeForm('Regalo guardado en la lista familiar.', true);
 }
 $('#save-gift').addEventListener('click', addGift);
 giftForm.addEventListener('submit', event => {
@@ -378,26 +374,20 @@ for (const dialog of [personDialog,shareDialog]) {
   if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) dialog.close();
  });
 }
-function encode(data) {
- const bytes = new TextEncoder().encode(JSON.stringify(data));
- let binary = '';
- for (const byte of bytes) binary += String.fromCharCode(byte);
- return btoa(binary).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
-}
 function decode(value) {
  const binary = atob(value.replaceAll('-','+').replaceAll('_','/'));
  return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Uint8Array.from(binary, character => character.charCodeAt(0))));
 }
 $('#share').onclick = () => {
- const onWeb = /^https?:$/.test(location.protocol);
+ const onWeb = Boolean(familyKey) && /^https?:$/.test(location.protocol);
  if (familyKey) $('#share-description').textContent = 'Envía este enlace a tu familia para que todos puedan consultar y editar la misma lista.';
  const field = $('#share-field');
  $('#share-error').hidden = onWeb;
- $('#share-error').textContent = 'Abre ChapeXmas desde su dirección web para generar un enlace compartible.';
+ $('#share-error').textContent = 'Únete a la lista familiar para compartir su enlace.';
  field.hidden = $('#copy').hidden = !onWeb;
  if (onWeb) {
   const link = new URL(location.href);
-  link.hash = familyKey ? 'familia=' + familyKey : gifts.length ? 'lista=' + encode(gifts) : '';
+  link.hash = 'familia=' + familyKey;
   $('#share-url').value = link.href;
   $('#copy').textContent = 'Copiar enlace';
  }
@@ -431,28 +421,23 @@ function showIncomingCopy() {
   importButton.hidden = true;
  }
 }
-$('#import-copy').onclick = () => {
- const merged = new Map(gifts.map(gift => [gift.id,gift]));
- for (const gift of sharedCopy) {
-  const previous = merged.get(gift.id);
-  if (!previous || previous.updated < gift.updated) merged.set(gift.id,gift);
+$('#import-copy').onclick = async () => {
+ if (!familyKey) {
+  $('#import-text').textContent = 'Únete a la lista familiar antes de incorporar esta copia.';
+  return;
  }
- const saved = save([...merged.values()]);
- renderPeople();
- if (saved !== 'memory') {
-  try {
-   history.replaceState(history.state, '', location.pathname + location.search);
-  } catch {}
+ const button = $('#import-copy');
+ button.disabled = true;
+ const saved = await saveFamily(sharedCopy);
+ button.disabled = false;
+ if (saved) {
+  clearInvite();
+  $('#import-note').hidden = true;
+  toast('Copia incorporada');
+ } else {
+  $('#import-text').textContent = 'No se pudo guardar la copia. Vuelve a intentarlo.';
  }
- $('#import-note').hidden = true;
- if (saved !== 'memory') toast('Copia incorporada');
 };
-window.addEventListener('storage', event => {
- if (event.key !== storageKey && event.key !== null) return;
- gifts = readStorage();
- renderPeople();
- if (personDialog.open) renderGifts();
-});
 window.addEventListener('hashchange', () => {
  $('#import-note').hidden = true;
  showIncomingCopy();
@@ -460,6 +445,7 @@ window.addEventListener('hashchange', () => {
 renderPeople();
 showIncomingCopy();
 function startFamilySync() {
+ $('#sync-status').textContent = 'Conectando con la lista familiar…';
  syncFamily();
  setInterval(() => { if (!document.hidden) syncFamily(); }, 7000);
  window.addEventListener('focus', syncFamily);
