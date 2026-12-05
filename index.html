@@ -68,7 +68,7 @@ dialog{padding:0;border:0;background:var(--paper);color:var(--ink);width:min(100
 <dialog id="share-dialog" aria-labelledby="share-title">
  <div class="sheet-top"><h2 id="share-title">Compartir lista</h2><button type="button" class="close" aria-label="Cerrar compartir">×</button></div>
  <div class="sheet share-sheet">
-  <p id="share-description">Comparte una copia de los regalos y sus marcas de compra. Para compartir cambios nuevos, genera otro enlace.</p>
+  <p id="share-description">Comparte la lista familiar para que todos puedan ver y apartar regalos.</p>
   <label class="field" id="share-field">Enlace para compartir<input id="share-url" readonly></label>
   <button type="button" class="primary" id="copy">Copiar enlace</button>
   <p class="feedback" id="share-error" role="status" hidden></p>
@@ -247,7 +247,8 @@ function openPerson(person) {
 }
 function renderGifts() {
  const list = activeGifts().filter(gift => gift.person === currentPerson.id);
- $('#person-count').textContent = thanks(list.length) + ' · ' + list.filter(gift => gift.done).length + ' con compra marcada';
+ const reserved = list.filter(gift => gift.done).length;
+ $('#person-count').textContent = thanks(list.length) + ' · ' + reserved + (reserved === 1 ? ' apartado' : ' apartados');
  $('#empty').hidden = list.length > 0;
  $('#gifts').replaceChildren(...list.map(gift => {
   const item = document.createElement('li');
@@ -275,13 +276,13 @@ function renderGifts() {
   const check = document.createElement('input');
   check.type = 'checkbox';
   check.checked = gift.done;
-  check.setAttribute('aria-label', link.textContent + ' comprado');
+  check.setAttribute('aria-label', link.textContent + ' apartado');
   check.onchange = async () => {
    check.disabled = true;
    if (!await updateGift(gift.id, {done:check.checked})) check.checked = gift.done;
    check.disabled = false;
   };
-  label.append(check, 'Comprado');
+  label.append(check, 'Apartado');
   item.append(link, remove, label);
   return item;
  }));
