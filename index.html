@@ -38,7 +38,10 @@ dialog{padding:0;border:0;background:var(--paper);color:var(--ink);width:min(100
   <p class="year">✦ &nbsp; Navidad 2026 &nbsp; ✦</p>
  </section>
  <div class="notice" id="join-note" hidden>
-  Al unirte, tus regalos guardados en este dispositivo se agregarán a la lista familiar.
+  <strong>Lista familiar</strong>
+  <p id="join-message">Para ver los regalos de los demás, pega el enlace familiar que recibiste en el grupo. Al unirte, subirán también los regalos guardados en este navegador.</p>
+  <label class="field" id="invite-field">Enlace familiar<input id="invite-input" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+  <p id="join-error" class="feedback" role="status" hidden></p>
   <button type="button" class="back" id="join-family">Unirme y compartir mis regalos</button>
  </div>
  <div class="notice" id="import-note" hidden><div id="import-text"></div><button type="button" class="back" id="import-copy" hidden>Incorporar regalos</button></div>
@@ -175,10 +178,16 @@ async function syncFamily() {
  syncRunning = true;
  const status = $('#sync-status');
  status.textContent = 'Actualizando lista familiar…';
- const request = (action, gifts) => fetch(syncEndpoint, {
-  method:'POST', headers:{'Content-Type':'text/plain;charset=UTF-8'},
-  body:JSON.stringify({action,key:familyKey,gifts}), signal:AbortSignal.timeout(12000)
- });
+ const request = async (action, gifts) => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  try {
+   return await fetch(syncEndpoint, {
+    method:'POST', headers:{'Content-Type':'text/plain;charset=UTF-8'},
+    body:JSON.stringify({action,key:familyKey,gifts}), signal:controller.signal
+   });
+  } finally { clearTimeout(timer); }
+ };
  try {
   const result = await request('read');
   if (!result.ok) throw new Error('No se pudo consultar la lista');
@@ -344,7 +353,7 @@ function addGift() {
  renderGifts();
  renderPeople();
  const message = {
-  browser:'Regalo guardado.',
+  browser:familyKey ? 'Regalo guardado. Enviando a la lista familiar…' : 'Guardado solo en este navegador. Únete a la lista familiar para compartirlo.',
   tab:'Regalo guardado en esta pestaña.',
   memory:'Regalo agregado. Esta vista perderá los cambios si la cierras o recargas.'
  };
@@ -459,10 +468,30 @@ function startFamilySync() {
 if (familyKey) {
  if (invitedKey === familyKey) clearInvite();
  startFamilySync();
-} else if (/^[a-f0-9]{64}$/.test(invitedKey || '')) {
+} else {
+ const fromInvite = /^[a-f0-9]{64}$/.test(invitedKey || '');
  $('#join-note').hidden = false;
+ if (fromInvite) {
+  $('#invite-field').hidden = true;
+  $('#join-message').textContent = 'Al unirte, podrás ver los regalos de todos y compartir los que ya guardaste en este navegador.';
+ }
  $('#join-family').onclick = () => {
-  familyKey = invitedKey;
+  let key = fromInvite ? invitedKey : '';
+  if (!fromInvite) {
+   try {
+    const link = new URL($('#invite-input').value.trim());
+    if (link.origin === location.origin && link.pathname.replace(/\/$/, '') === location.pathname.replace(/\/$/, '')) {
+     key = new URLSearchParams(link.hash.slice(1)).get('familia') || '';
+    }
+   } catch {}
+  }
+  if (!/^[a-f0-9]{64}$/.test(key)) {
+   $('#join-error').textContent = 'Pega el enlace familiar completo que recibiste en el grupo.';
+   $('#join-error').hidden = false;
+   $('#invite-input').focus();
+   return;
+  }
+  familyKey = key;
   try {
    localStorage.setItem(familyKeyStorage, familyKey);
    clearInvite();
